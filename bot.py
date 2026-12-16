@@ -389,6 +389,12 @@ async def potwierdz(ctx, member: discord.Member):
         await member.add_roles(role, reason="Potwierdzono płatność")
                 log_channel = bot.get_channel(LOG_CHANNEL_ID)
 
+       
+    try:
+        await member.add_roles(role, reason="Potwierdzono płatność")
+
+        log_channel = bot.get_channel(LOG_CHANNEL_ID)
+
         if log_channel:
             embed = discord.Embed(
                 title="💰 FAME — POTWIERDZONO PŁATNOŚĆ",
@@ -401,13 +407,16 @@ async def potwierdz(ctx, member: discord.Member):
             embed.set_footer(text="FAME — System płatności")
 
             await log_channel.send(embed=embed)
+
         await ctx.send(
             f"✅ Potwierdzono płatność! {member.mention} otrzymuje rangę FAME."
         )
+
     except discord.Forbidden:
         await ctx.send(
             "❌ Bot nie może nadać rangi. Przenieś jego rolę wyżej niż FAME."
         )
+
 
 # =========================
 # OBSŁUGA BŁĘDÓW
