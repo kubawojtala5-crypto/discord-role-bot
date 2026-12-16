@@ -11,7 +11,7 @@ import os
 # USTAWIENIA
 # =========================
 
-TOKEN = "MTU4MTYwOTAyNzA1MjM3NjExNw.GMKot4.oSS55O41oU6n_uzhJLF7qGnG6sx_Ykngb90oWw"
+TOKEN = os.getenv("DISCORD_TOKEN")
 
 # Automatyczna ranga po wejściu
 ROLE_ID = 1581455624854839436
