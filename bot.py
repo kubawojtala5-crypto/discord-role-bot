@@ -369,35 +369,29 @@ async def ticket(ctx):
 # $POTWIERDZ - ADMIN NADAJE PPV
 # =========================
 
+
 @bot.command()
 @commands.has_permissions(administrator=True)
-async def potwierdz(ctx):
+async def potwierdz(ctx, member: discord.Member):
 
-    if not ctx.channel.topic or not ctx.channel.topic.startswith("ticket_owner:"):
-        await ctx.send("❌ Ta komenda działa tylko w tickecie.")
-        return
-
-    user_id = int(ctx.channel.topic.split(":")[1])
-    member = ctx.guild.get_member(user_id)
-
-    if member is None:
-        await ctx.send("❌ Nie znaleziono właściciela ticketu.")
+    if ctx.channel.name != "potwierdzenie-platnosci":
+        await ctx.send("❌ Tej komendy możesz użyć tylko na #potwierdzenie-platnosci!")
         return
 
     role = ctx.guild.get_role(PPV_ROLE_ID)
 
     if role is None:
-        await ctx.send("❌ Nie znaleziono roli PPV.")
+        await ctx.send("❌ Nie znaleziono rangi FAME!")
         return
 
     try:
-        await member.add_roles(role, reason="Potwierdzono zakup PPV")
+        await member.add_roles(role, reason="Potwierdzono płatność")
         await ctx.send(
-            f"✅ Potwierdzono płatność! {member.mention} otrzymuje rolę PPV."
+            f"✅ Potwierdzono płatność! {member.mention} otrzymuje rangę FAME."
         )
     except discord.Forbidden:
         await ctx.send(
-            "❌ Bot nie może nadać roli. Przenieś jego rolę wyżej niż rolę PPV."
+            "❌ Bot nie może nadać rangi. Przenieś jego rolę wyżej niż FAME."
         )
 
 # =========================
