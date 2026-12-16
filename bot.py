@@ -374,7 +374,7 @@ async def ticket(ctx):
 @commands.has_permissions(administrator=True)
 async def potwierdz(ctx, member: discord.Member):
 
-    if ctx.channel.name != "potwierdzenie-platnosci":
+    if ctx.channel.name != "✅▏legit":
         await ctx.send("❌ Tej komendy możesz użyć tylko na #potwierdzenie-platnosci!")
         return
 
