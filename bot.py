@@ -22,9 +22,10 @@ INVITES_FILE = "invites.json"
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
-intents.reactions = True
 
-bot = commands.Bot(command_prefix="$", intents=intents)
+invite_counts = {}
+invite_cache = {}
+
 
 # =========================
 # ZAPIS ZAPROSZEŃ
@@ -39,12 +40,14 @@ def load_invites():
             pass
     return {}
 
-invite_counts = load_invites()
-invite_cache = {}
 
 def save_invites():
     with open(INVITES_FILE, "w", encoding="utf-8") as file:
         json.dump(invite_counts, file, indent=4)
+
+
+invite_counts = load_invites()
+
 
 async def update_invites(guild):
     try:
@@ -54,193 +57,13 @@ async def update_invites(guild):
             for invite in invites
         }
     except discord.Forbidden:
-        print(f"Brak uprawnienia Manage Server na serwerze {guild.id}")
-    except discord.HTTPException as error:
-        print(f"Błąd pobierania zaproszeń: {error}")
-
-# =========================
-# START BOTA
-# =========================
-
-class FameBot(commands.Bot):
-    async def setup_hook(self):
-        self.add_view(TicketView())
-        self.add_view(CloseTicketView())
-
-bot = FameBot(command_prefix="$", intents=intents)
-
-@bot.event
-async def on_ready():
-    print(f"FAME online jako {bot.user}")
-    for guild in bot.guilds:
-        await update_invites(guild)
-
-# =========================
-# AUTOMATYCZNA ROLA
-# =========================
-
-@bot.event
-async def on_member_join(member):
-    # Automatyczna rola
-    role = member.guild.get_role(AUTO_ROLE_ID)
-
-    if role:
-        try:
-            await member.add_roles(role, reason="Automatyczna rola")
-        except discord.Forbidden:
-            print("Bot nie może nadać automatycznej roli.")
-
-    # Śledzenie zaproszeń
-    try:
-        invites = await member.guild.invites()
-        old_invites = invite_cache.get(member.guild.id, {})
-
-        for invite in invites:
-            old_uses = old_invites.get(invite.code, 0)
-            new_uses = invite.uses or 0
-
-            if new_uses > old_uses:
-                guild_id = str(member.guild.id)
-                inviter_id = str(invite.inviter.id)
-
-                if guild_id not in invite_counts:
-                    invite_counts[guild_id] = {}
-
-                invite_counts[guild_id][inviter_id] = (
-                    invite_counts[guild_id].get(inviter_id, 0) + 1
-                )
-
-                save_invites()
-                break
-
-        invite_cache[member.guild.id] = {
-            invite.code: invite.uses or 0
-            for invite in invites
-        }
-
-    except discord.Forbidden:
-        print("Brak uprawnienia Manage Server do śledzenia zaproszeń.")
+        print(f"Brak uprawnień do pobrania zaproszeń: {guild.name}")
     except discord.HTTPException as error:
         print(f"Błąd zaproszeń: {error}")
 
-@bot.event
-async def on_invite_create(invite):
-    await update_invites(invite.guild)
-
-@bot.event
-async def on_invite_delete(invite):
-    await update_invites(invite.guild)
 
 # =========================
-# $INVITE - DLA WSZYSTKICH
-# =========================
-
-@bot.command()
-async def invite(ctx):
-    guild_id = str(ctx.guild.id)
-    user_id = str(ctx.author.id)
-
-    liczba = invite_counts.get(guild_id, {}).get(user_id, 0)
-
-    await ctx.send(
-        f"📨 {ctx.author.mention}, "
-        f"zaprosiłeś **{liczba} osób** na serwer!"
-    )
-
-# =========================
-# $NUKE - ADMIN
-# =========================
-
-@bot.command()
-@commands.has_permissions(administrator=True)
-async def nuke(ctx):
-    await ctx.channel.purge(limit=31)
-
-# =========================
-# $W - ADMIN
-# =========================
-
-@bot.command()
-@commands.has_permissions(administrator=True)
-async def w(ctx, *, wiadomosc):
-    await ctx.message.delete()
-    await ctx.send(wiadomosc)
-
-# =========================
-# $GIVEWAY - ADMIN
-# =========================
-
-@bot.command()
-@commands.has_permissions(administrator=True)
-async def giveway(ctx, czas: str, *, nagroda: str):
-
-    match = re.fullmatch(r"(\d+)(s|m|h|d)", czas.lower())
-
-    if not match:
-        await ctx.send("❌ Podaj czas np. `$giveway 10m Nitro`.")
-        return
-
-    liczba = int(match.group(1))
-    jednostka = match.group(2)
-
-    mnoznik = {
-        "s": 1,
-        "m": 60,
-        "h": 3600,
-        "d": 86400
-    }
-
-    sekundy = liczba * mnoznik[jednostka]
-
-    if sekundy <= 0:
-        await ctx.send("❌ Nieprawidłowy czas.")
-        return
-
-    embed = discord.Embed(
-        title="🎉 GIVEAWAY 🎉",
-        description=(
-            f"Nagroda: **{nagroda}**\n\n"
-            f"Organizator: {ctx.author.mention}\n"
-            f"Czas: **{czas}**\n\n"
-            "Zareaguj 🎉, aby wziąć udział!"
-        ),
-        color=discord.Color.gold()
-    )
-
-    giveaway = await ctx.send(embed=embed)
-    await giveaway.add_reaction("🎉")
-
-    await asyncio.sleep(sekundy)
-
-    try:
-        giveaway = await ctx.channel.fetch_message(giveaway.id)
-        reakcja = discord.utils.get(giveaway.reactions, emoji="🎉")
-
-        if reakcja is None:
-            await ctx.send("❌ Nikt nie wziął udziału w losowaniu.")
-            return
-
-        uczestnicy = [
-            user async for user in reakcja.users()
-            if not user.bot
-        ]
-
-        if not uczestnicy:
-            await ctx.send("❌ Nikt nie wziął udziału w losowaniu.")
-            return
-
-        zwyciezca = random.choice(uczestnicy)
-
-        await ctx.send(
-            f"🎉 Gratulacje {zwyciezca.mention}!\n"
-            f"Wygrywasz: **{nagroda}**!"
-        )
-
-    except discord.HTTPException as error:
-        print(f"Błąd giveaway: {error}")
-
-# =========================
-# TICKET - PRZYCISK OTWIERANIA
+# TICKETY
 # =========================
 
 class TicketView(discord.ui.View):
@@ -258,21 +81,17 @@ class TicketView(discord.ui.View):
         guild = interaction.guild
         user = interaction.user
 
-        channel_name = f"ticket-{user.id}"
-
         existing = discord.utils.get(
             guild.text_channels,
-            name=channel_name
+            name=f"ticket-{user.id}"
         )
 
         if existing:
             await interaction.response.send_message(
-                f"Masz już ticket: {existing.mention}",
+                f"❌ Masz już otwarty ticket: {existing.mention}",
                 ephemeral=True
             )
             return
-
-        bot_member = guild.me
 
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(
@@ -283,7 +102,7 @@ class TicketView(discord.ui.View):
                 send_messages=True,
                 read_message_history=True
             ),
-            bot_member: discord.PermissionOverwrite(
+            guild.me: discord.PermissionOverwrite(
                 view_channel=True,
                 send_messages=True,
                 read_message_history=True,
@@ -293,20 +112,21 @@ class TicketView(discord.ui.View):
 
         try:
             channel = await guild.create_text_channel(
-                channel_name,
+                name=f"ticket-{user.id}",
                 overwrites=overwrites,
                 topic=f"ticket_owner:{user.id}"
             )
 
             await channel.send(
-                f"{user.mention}\n"
-                "**Witaj w tickecie FAME!** 🎫\n"
-                "Tutaj możesz potwierdzić zakup dostępu PPV.",
+                f"🎫 Witaj {user.mention}!\n"
+                "Tutaj możesz skontaktować się z administracją "
+                "w sprawie zakupu dostępu.\n\n"
+                "Po zakończeniu rozmowy użyj przycisku poniżej.",
                 view=CloseTicketView()
             )
 
             await interaction.response.send_message(
-                f"✅ Ticket utworzony: {channel.mention}",
+                f"✅ Utworzono ticket: {channel.mention}",
                 ephemeral=True
             )
 
@@ -316,9 +136,6 @@ class TicketView(discord.ui.View):
                 ephemeral=True
             )
 
-# =========================
-# ZAMYKANIE TICKETU
-# =========================
 
 class CloseTicketView(discord.ui.View):
     def __init__(self):
@@ -332,23 +149,264 @@ class CloseTicketView(discord.ui.View):
     )
     async def close_ticket(self, interaction, button):
 
-        if not interaction.user.guild_permissions.administrator:
-            if interaction.channel.topic != f"ticket_owner:{interaction.user.id}":
-                await interaction.response.send_message(
-                    "❌ Nie możesz zamknąć tego ticketu.",
-                    ephemeral=True
-                )
-                return
+        channel = interaction.channel
+        topic = channel.topic or ""
+
+        if not topic.startswith("ticket_owner:"):
+            await interaction.response.send_message(
+                "❌ To nie jest ticket utworzony przez bota.",
+                ephemeral=True
+            )
+            return
+
+        owner_id = int(topic.split(":")[1])
+
+        if (
+            interaction.user.id != owner_id
+            and not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "❌ Nie możesz zamknąć tego ticketu.",
+                ephemeral=True
+            )
+            return
 
         await interaction.response.send_message(
-            "🔒 Ticket zostanie usunięty za 3 sekundy."
+            "🔒 Ticket zostanie zamknięty za 3 sekundy."
         )
 
         await asyncio.sleep(3)
-        await interaction.channel.delete()
+        await channel.delete()
+
 
 # =========================
-# $TICKET - ADMIN PUBLIKUJE PANEL
+# BOT
+# =========================
+
+class FameBot(commands.Bot):
+
+    async def setup_hook(self):
+        self.add_view(TicketView())
+        self.add_view(CloseTicketView())
+
+
+bot = FameBot(
+    command_prefix="$",
+    intents=intents
+)
+
+
+# =========================
+# START BOTA
+# =========================
+
+@bot.event
+async def on_ready():
+    print(f"Zalogowano jako {bot.user}")
+
+    for guild in bot.guilds:
+        await update_invites(guild)
+
+
+# =========================
+# AUTOMATYCZNA RANGA
+# I ŚLEDZENIE ZAPROSZEŃ
+# =========================
+
+@bot.event
+async def on_member_join(member):
+
+    role = member.guild.get_role(AUTO_ROLE_ID)
+
+    if role:
+        try:
+            await member.add_roles(
+                role,
+                reason="Automatyczna ranga po wejściu"
+            )
+        except discord.Forbidden:
+            print("Bot nie może nadać automatycznej rangi.")
+
+    try:
+        old_invites = invite_cache.get(member.guild.id, {})
+        new_invites = await member.guild.invites()
+
+        used_invite = None
+
+        for invite in new_invites:
+            old_uses = old_invites.get(invite.code, 0)
+            new_uses = invite.uses or 0
+
+            if new_uses > old_uses:
+                used_invite = invite
+                break
+
+        invite_cache[member.guild.id] = {
+            invite.code: invite.uses or 0
+            for invite in new_invites
+        }
+
+        if used_invite and used_invite.inviter:
+            guild_id = str(member.guild.id)
+            inviter_id = str(used_invite.inviter.id)
+
+            if guild_id not in invite_counts:
+                invite_counts[guild_id] = {}
+
+            invite_counts[guild_id][inviter_id] = (
+                invite_counts[guild_id].get(inviter_id, 0) + 1
+            )
+
+            save_invites()
+
+    except discord.Forbidden:
+        print("Brak uprawnień do śledzenia zaproszeń.")
+    except discord.HTTPException as error:
+        print(f"Błąd śledzenia zaproszeń: {error}")
+
+
+@bot.event
+async def on_invite_create(invite):
+    await update_invites(invite.guild)
+
+
+@bot.event
+async def on_invite_delete(invite):
+    await update_invites(invite.guild)
+
+
+# =========================
+# KOMENDA INVITE
+# DLA WSZYSTKICH
+# =========================
+
+@bot.command()
+async def invite(ctx):
+
+    guild_id = str(ctx.guild.id)
+    user_id = str(ctx.author.id)
+
+    liczba = invite_counts.get(
+        guild_id, {}
+    ).get(user_id, 0)
+
+    await ctx.send(
+        f"📨 {ctx.author.mention}, "
+        f"zaprosiłeś **{liczba} osób** na serwer!"
+    )
+
+
+# =========================
+# NUKE
+# TYLKO ADMINISTRATOR
+# =========================
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def nuke(ctx):
+    await ctx.channel.purge(limit=31)
+
+
+# =========================
+# WIADOMOŚĆ OD BOTA
+# TYLKO ADMINISTRATOR
+# =========================
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def w(ctx, *, wiadomosc):
+
+    await ctx.message.delete()
+    await ctx.send(wiadomosc)
+
+
+# =========================
+# GIVEAWAY
+# TYLKO ADMINISTRATOR
+# =========================
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def giveway(ctx, czas: str, *, nagroda: str):
+
+    match = re.fullmatch(r"(\d+)([smhd])", czas.lower())
+
+    if not match:
+        await ctx.send(
+            "❌ Podaj czas np. 10m, 1h, 2d."
+        )
+        return
+
+    liczba = int(match.group(1))
+    jednostka = match.group(2)
+
+    mnozniki = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400
+    }
+
+    sekundy = liczba * mnozniki[jednostka]
+
+    if sekundy <= 0:
+        await ctx.send("❌ Czas musi być większy od zera.")
+        return
+
+    embed = discord.Embed(
+        title="🎉 GIVEAWAY 🎉",
+        description=(
+            f"Nagroda: **{nagroda}**\n\n"
+            f"Organizator: {ctx.author.mention}\n"
+            f"Czas: **{czas}**\n\n"
+            "Zareaguj 🎉, aby wziąć udział!"
+        ),
+        color=discord.Color.gold()
+    )
+
+    giveaway_message = await ctx.send(embed=embed)
+    await giveaway_message.add_reaction("🎉")
+
+    await asyncio.sleep(sekundy)
+
+    try:
+        giveaway_message = await ctx.channel.fetch_message(
+            giveaway_message.id
+        )
+
+        reaction = discord.utils.get(
+            giveaway_message.reactions,
+            emoji="🎉"
+        )
+
+        uczestnicy = []
+
+        if reaction:
+            async for user in reaction.users():
+                if not user.bot:
+                    uczestnicy.append(user)
+
+        if not uczestnicy:
+            await ctx.send(
+                f"❌ Giveaway **{nagroda}** zakończony. "
+                "Brak uczestników."
+            )
+            return
+
+        zwyciezca = random.choice(uczestnicy)
+
+        await ctx.send(
+            f"🎉 Gratulacje {zwyciezca.mention}! "
+            f"Wygrałeś **{nagroda}**!"
+        )
+
+    except discord.HTTPException as error:
+        print(f"Błąd giveaway: {error}")
+
+
+# =========================
+# PANEL TICKETÓW
+# TYLKO ADMINISTRATOR
 # =========================
 
 @bot.command()
@@ -356,42 +414,50 @@ class CloseTicketView(discord.ui.View):
 async def ticket(ctx):
 
     embed = discord.Embed(
-        title="🎫 FAME — PPV",
+        title="🔥 FAME — DOSTĘP",
         description=(
-            "**PO ZAKUPIE DOSTĘPU DO FAME MMA "
-            "OTWÓRZ TICKET!** 🎫🔥"
+            "PO ZAKUPIE DOSTĘPU OTWÓRZ TICKET!\n\n"
+            "Kliknij przycisk poniżej, aby skontaktować się "
+            "z administracją. 🎫"
         ),
         color=discord.Color.gold()
     )
 
-    await ctx.send(embed=embed, view=TicketView())
+    await ctx.send(
+        embed=embed,
+        view=TicketView()
+    )
+
 
 # =========================
-# $POTWIERDZ - ADMIN NADAJE PPV
+# POTWIERDZANIE PŁATNOŚCI
+# TYLKO ADMINISTRATOR
+# TYLKO KANAŁ #legit
 # =========================
-
 
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def potwierdz(ctx, member: discord.Member):
 
-    if ctx.channel.name != "✅▏legit":
-        await ctx.send("❌ Tej komendy możesz użyć tylko na #potwierdzenie-platnosci!")
+    if ctx.channel.name != "legit":
+        await ctx.send(
+            "❌ Tej komendy możesz użyć tylko na #legit!"
+        )
         return
 
     role = ctx.guild.get_role(PPV_ROLE_ID)
 
     if role is None:
-        await ctx.send("❌ Nie znaleziono rangi FAME!")
+        await ctx.send(
+            "❌ Nie znaleziono rangi FAME!"
+        )
         return
 
     try:
-        await member.add_roles(role, reason="Potwierdzono płatność")
-                log_channel = bot.get_channel(LOG_CHANNEL_ID)
-
-       
-    try:
-        await member.add_roles(role, reason="Potwierdzono płatność")
+        await member.add_roles(
+            role,
+            reason="Potwierdzono płatność"
+        )
 
         log_channel = bot.get_channel(LOG_CHANNEL_ID)
 
@@ -400,21 +466,46 @@ async def potwierdz(ctx, member: discord.Member):
                 title="💰 FAME — POTWIERDZONO PŁATNOŚĆ",
                 color=discord.Color.green()
             )
-            embed.add_field(name="👤 Klient", value=member.mention, inline=False)
-            embed.add_field(name="🛡️ Administrator", value=ctx.author.mention, inline=False)
-            embed.add_field(name="🎫 Nadana ranga", value="FAME", inline=False)
-            embed.add_field(name="📌 Status", value="Płatność potwierdzona", inline=False)
-            embed.set_footer(text="FAME — System płatności")
+
+            embed.add_field(
+                name="👤 Klient",
+                value=member.mention,
+                inline=False
+            )
+
+            embed.add_field(
+                name="🛡️ Administrator",
+                value=ctx.author.mention,
+                inline=False
+            )
+
+            embed.add_field(
+                name="🎫 Nadana ranga",
+                value="FAME",
+                inline=False
+            )
+
+            embed.add_field(
+                name="📌 Status",
+                value="Płatność potwierdzona",
+                inline=False
+            )
+
+            embed.set_footer(
+                text="FAME — System płatności"
+            )
 
             await log_channel.send(embed=embed)
 
         await ctx.send(
-            f"✅ Potwierdzono płatność! {member.mention} otrzymuje rangę FAME."
+            f"✅ Potwierdzono płatność! "
+            f"{member.mention} otrzymuje rangę FAME."
         )
 
     except discord.Forbidden:
         await ctx.send(
-            "❌ Bot nie może nadać rangi. Przenieś jego rolę wyżej niż FAME."
+            "❌ Bot nie może nadać rangi. "
+            "Przenieś jego rolę wyżej niż FAME."
         )
 
 
@@ -426,28 +517,43 @@ async def potwierdz(ctx, member: discord.Member):
 async def on_command_error(ctx, error):
 
     if isinstance(error, commands.CheckFailure):
-        await ctx.send("⛔ Nie masz uprawnień do tej komendy!")
+        await ctx.send(
+            "⛔ Nie masz uprawnień do tej komendy!"
+        )
         return
 
     if isinstance(error, commands.CommandNotFound):
         return
 
     if isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send("❌ Brakuje argumentu. Sprawdź `$help`.")
+        await ctx.send(
+            "❌ Brakuje argumentu. Sprawdź sposób użycia komendy."
+        )
+        return
+
+    if isinstance(error, commands.MemberNotFound):
+        await ctx.send(
+            "❌ Nie znaleziono użytkownika. Oznacz go poprawnie."
+        )
         return
 
     if isinstance(error, commands.CommandInvokeError):
         print(f"Błąd komendy: {error.original}")
-        await ctx.send("❌ Wystąpił błąd podczas wykonywania komendy.")
+        await ctx.send(
+            "❌ Wystąpił błąd podczas wykonywania komendy."
+        )
         return
 
-    print(f"Błąd: {error}")
+    print(f"Inny błąd: {error}")
+
 
 # =========================
 # URUCHOMIENIE
 # =========================
 
 if not TOKEN:
-    raise RuntimeError("Brak zmiennej środowiskowej DISCORD_TOKEN!")
+    raise RuntimeError(
+        "Brak zmiennej środowiskowej DISCORD_TOKEN!"
+    )
 
 bot.run(TOKEN)
