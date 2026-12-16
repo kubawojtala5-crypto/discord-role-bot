@@ -493,6 +493,7 @@ class CloseTicketView(discord.ui.View):
 # =========================
 
 @bot.command()
+@commands.has_permissions(manage_guild=True)
 async def ticket(ctx):
 
     embed = discord.Embed(
