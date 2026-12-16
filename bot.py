@@ -386,6 +386,20 @@ async def potwierdz(ctx, member: discord.Member):
 
     try:
         await member.add_roles(role, reason="Potwierdzono płatność")
+                log_channel = bot.get_channel(LOG_CHANNEL_ID)
+
+        if log_channel:
+            embed = discord.Embed(
+                title="💰 FAME — POTWIERDZONO PŁATNOŚĆ",
+                color=discord.Color.green()
+            )
+            embed.add_field(name="👤 Klient", value=member.mention, inline=False)
+            embed.add_field(name="🛡️ Administrator", value=ctx.author.mention, inline=False)
+            embed.add_field(name="🎫 Nadana ranga", value="FAME", inline=False)
+            embed.add_field(name="📌 Status", value="Płatność potwierdzona", inline=False)
+            embed.set_footer(text="FAME — System płatności")
+
+            await log_channel.send(embed=embed)
         await ctx.send(
             f"✅ Potwierdzono płatność! {member.mention} otrzymuje rangę FAME."
         )
