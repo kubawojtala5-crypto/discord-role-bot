@@ -6,6 +6,9 @@ import random
 import json
 import os
 import re
+import time
+from collections import defaultdict, deque
+from urllib.parse import urlparse
 
 # =========================
 # USTAWIENIA
@@ -18,6 +21,18 @@ PPV_ROLE_ID = 1581466951396360394
 LOG_CHANNEL_ID = 1582905471277211900
 
 INVITES_FILE = "invites.json"
+WARNS_FILE = "warns.json"
+
+SPAM_WINDOW_SECONDS = 8
+SPAM_MESSAGE_LIMIT = 7
+DUPLICATE_WINDOW_SECONDS = 20
+DUPLICATE_MESSAGE_LIMIT = 3
+
+SUSPICIOUS_DOMAINS = {
+    "bit.ly", "tinyurl.com", "t.co", "cutt.ly",
+    "is.gd", "rb.gy", "rebrand.ly", "shorturl.at",
+    "discord.gg"
+}
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -25,6 +40,8 @@ intents.members = True
 
 invite_counts = {}
 invite_cache = {}
+message_times = defaultdict(deque)
+recent_messages = defaultdict(deque)
 
 
 # =========================
@@ -60,6 +77,194 @@ async def update_invites(guild):
         print(f"Brak uprawnień do pobrania zaproszeń: {guild.name}")
     except discord.HTTPException as error:
         print(f"Błąd zaproszeń: {error}")
+
+
+# =========================
+# SYSTEM OSTRZEŻEŃ / MODERACJA
+# =========================
+
+def load_warns():
+    if os.path.exists(WARNS_FILE):
+        try:
+            with open(WARNS_FILE, "r", encoding="utf-8") as file:
+                data = json.load(file)
+                return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
+def save_warns():
+    with open(WARNS_FILE, "w", encoding="utf-8") as file:
+        json.dump(warn_counts, file, indent=4, ensure_ascii=False)
+
+
+warn_counts = load_warns()
+
+
+async def get_warn_role(guild, role_name):
+    role = discord.utils.get(guild.roles, name=role_name)
+
+    if role is None:
+        try:
+            role = await guild.create_role(
+                name=role_name,
+                reason="Automatyczne utworzenie rangi systemu WARN FAME"
+            )
+        except discord.Forbidden:
+            return None
+
+    return role
+
+
+async def send_mod_log(guild, member, warn_number, reason, action, dm_status):
+    channel = guild.get_channel(LOG_CHANNEL_ID)
+
+    if channel is None:
+        return
+
+    color = discord.Color.orange() if warn_number < 3 else discord.Color.red()
+
+    embed = discord.Embed(
+        title=f"🛡️ FAME — OSTRZEŻENIE {warn_number}/3",
+        color=color,
+        timestamp=discord.utils.utcnow()
+    )
+
+    embed.add_field(
+        name="Użytkownik",
+        value=f"{member.mention} (`{member.id}`)",
+        inline=False
+    )
+
+    embed.add_field(
+        name="Powód",
+        value=reason[:1024],
+        inline=False
+    )
+
+    embed.add_field(
+        name="Akcja",
+        value=action,
+        inline=False
+    )
+
+    embed.add_field(
+        name="Wiadomość prywatna",
+        value=dm_status,
+        inline=False
+    )
+
+    await channel.send(embed=embed)
+
+
+async def give_warn(member, reason, moderator=None):
+    guild = member.guild
+    key = f"{guild.id}:{member.id}"
+
+    current = int(warn_counts.get(key, 0))
+    new_count = current + 1
+
+    warn_counts[key] = new_count
+    save_warns()
+
+    dm_status = "Nie dotyczy"
+    action = ""
+
+    # TRZECI WARN = BAN
+    if new_count >= 3:
+        try:
+            await member.send(
+                f"⛔ Otrzymujesz bana na serwerze **{guild.name}**.\n"
+                f"Powód: {reason}\n"
+                f"Liczba ostrzeżeń: 3/3."
+            )
+            dm_status = "Wysłano"
+        except (discord.Forbidden, discord.HTTPException):
+            dm_status = "Nie udało się wysłać (DM zamknięte lub błąd)"
+
+        try:
+            await member.ban(
+                reason=f"3/3 ostrzeżenia. Ostatni powód: {reason}",
+                delete_message_days=0
+            )
+            action = "Użytkownik zbanowany (3/3)"
+        except discord.Forbidden:
+            action = "Nie udało się zbanować — sprawdź uprawnienia i pozycję roli bota"
+
+        await send_mod_log(
+            guild, member, 3, reason, action, dm_status
+        )
+        return
+
+    # Usuwamy poprzednią rangę WARN
+    for role_name in ("WARN 1", "WARN 2"):
+        old_role = discord.utils.get(guild.roles, name=role_name)
+
+        if old_role and old_role in member.roles:
+            try:
+                await member.remove_roles(
+                    old_role,
+                    reason="Aktualizacja poziomu ostrzeżenia"
+                )
+            except discord.Forbidden:
+                pass
+
+    # Nadajemy nową rangę
+    role = await get_warn_role(guild, f"WARN {new_count}")
+
+    if role:
+        try:
+            await member.add_roles(
+                role,
+                reason=f"WARN {new_count}: {reason}"
+            )
+            action = f"Nadano rangę WARN {new_count}"
+        except discord.Forbidden:
+            action = (
+                f"Nie udało się nadać WARN {new_count} — "
+                "sprawdź uprawnienia i pozycję roli bota"
+            )
+    else:
+        action = f"Nie udało się utworzyć rangi WARN {new_count}"
+
+    # Prywatna wiadomość
+    try:
+        await member.send(
+            f"⚠️ Otrzymujesz ostrzeżenie **WARN {new_count}/3** "
+            f"na serwerze **{guild.name}**.\n"
+            f"Powód: {reason}\n"
+            "Kolejne przewinienie może skutkować banem."
+        )
+        dm_status = "Wysłano"
+    except (discord.Forbidden, discord.HTTPException):
+        dm_status = "Nie udało się wysłać (DM zamknięte lub błąd)"
+
+    await send_mod_log(
+        guild, member, new_count, reason, action, dm_status
+    )
+
+
+def get_suspicious_link_reason(content):
+    urls = re.findall(
+        r"https?://[^\s<>]+|www\.[^\s<>]+",
+        content.lower()
+    )
+
+    for raw_url in urls:
+        parsed = urlparse(
+            raw_url if raw_url.startswith("http") else "https://" + raw_url
+        )
+
+        host = (parsed.hostname or "").lower().strip(".")
+
+        if host in SUSPICIOUS_DOMAINS:
+            return f"Podejrzany link lub skracacz adresów: {host}"
+
+        if host.startswith("xn--") or ".xn--" in host:
+            return f"Adres z podejrzaną domeną IDN: {host}"
+
+    return None
 
 
 # =========================
@@ -276,6 +481,70 @@ async def on_invite_delete(invite):
 
 
 # =========================
+# AUTOMATYCZNA MODERACJA WIADOMOŚCI
+# =========================
+
+@bot.listen("on_message")
+async def fame_auto_moderation(message):
+
+    if message.guild is None or message.author.bot:
+        return
+
+    if (
+        message.author.guild_permissions.administrator
+        or message.author.guild_permissions.manage_messages
+    ):
+        return
+
+    member = message.author
+    now = time.monotonic()
+    user_key = (message.guild.id, member.id)
+
+    link_reason = get_suspicious_link_reason(message.content or "")
+
+    if link_reason:
+        try:
+            await message.delete()
+        except discord.Forbidden:
+            pass
+
+        await give_warn(member, link_reason)
+        return
+
+    times = message_times[user_key]
+    times.append(now)
+
+    while times and now - times[0] > SPAM_WINDOW_SECONDS:
+        times.popleft()
+
+    normalized = (message.content or "").strip().lower()
+    duplicates = recent_messages[user_key]
+    duplicates.append((now, normalized))
+
+    while duplicates and now - duplicates[0][0] > DUPLICATE_WINDOW_SECONDS:
+        duplicates.popleft()
+
+    duplicate_count = sum(
+        1 for _, content in duplicates
+        if normalized and content == normalized
+    )
+
+    if (
+        len(times) >= SPAM_MESSAGE_LIMIT
+        or duplicate_count >= DUPLICATE_MESSAGE_LIMIT
+    ):
+        try:
+            await message.delete()
+        except discord.Forbidden:
+            pass
+
+        times.clear()
+        duplicates.clear()
+
+        await give_warn(member, "Spam / flood wiadomościami")
+
+
+# =========================
 # KOMENDA INVITE
 # DLA WSZYSTKICH
 # =========================
@@ -403,7 +672,6 @@ async def giveway(ctx, czas: str, *, nagroda: str):
     except discord.HTTPException as error:
         print(f"Błąd giveaway: {error}")
 
-
 # =========================
 # PANEL TICKETÓW
 # TYLKO ADMINISTRATOR
@@ -510,6 +778,51 @@ async def potwierdz(ctx, member: discord.Member):
 
 
 # =========================
+# RĘCZNE OSTRZEŻENIA ADMINISTRACJI
+# =========================
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def warn(ctx, member: discord.Member, *, powod: str):
+
+    await give_warn(member, powod)
+
+    await ctx.send(
+        f"⚠️ Zarejestrowano ostrzeżenie dla {member.mention}."
+    )
+
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def unwarn(ctx, member: discord.Member):
+
+    key = f"{ctx.guild.id}:{member.id}"
+
+    if key not in warn_counts or int(warn_counts[key]) == 0:
+        await ctx.send("Ten użytkownik nie ma aktywnych ostrzeżeń.")
+        return
+
+    warn_counts[key] = 0
+    save_warns()
+
+    for role_name in ("WARN 1", "WARN 2"):
+        role = discord.utils.get(ctx.guild.roles, name=role_name)
+
+        if role and role in member.roles:
+            try:
+                await member.remove_roles(
+                    role,
+                    reason=f"Ostrzeżenia zdjęte przez {ctx.author}"
+                )
+            except discord.Forbidden:
+                pass
+
+    await ctx.send(
+        f"✅ Wyzerowano ostrzeżenia użytkownika {member.mention}."
+    )
+
+
+# =========================
 # OBSŁUGA BŁĘDÓW
 # =========================
 
@@ -539,6 +852,7 @@ async def on_command_error(ctx, error):
 
     if isinstance(error, commands.CommandInvokeError):
         print(f"Błąd komendy: {error.original}")
+
         await ctx.send(
             "❌ Wystąpił błąd podczas wykonywania komendy."
         )
@@ -553,7 +867,8 @@ async def on_command_error(ctx, error):
 
 if not TOKEN:
     raise RuntimeError(
-        "Brak zmiennej środowiskowej DISCORD_TOKEN!"
+        "Brak zmiennej środowiskowej DISCORD_TOKEN! "
+        "Ustaw nowy token bota w hostingu."
     )
 
 bot.run(TOKEN)
