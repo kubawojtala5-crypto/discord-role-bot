@@ -559,8 +559,22 @@ async def on_ready():
     print(f"Zalogowano jako {bot.user}")
 
     for guild in bot.guilds:
-        await update_invites(guild)
-        await get_welcome_channel(guild)
+        print(f"Sprawdzam serwer: {guild.name}")
+
+        try:
+            await update_invites(guild)
+        except Exception as error:
+            print(f"Błąd zaproszeń: {error}")
+
+        try:
+            channel = await get_welcome_channel(guild)
+
+            if channel:
+                print(f"✅ Kanał powitalny gotowy: {channel.name}")
+            else:
+                print("❌ Nie udało się przygotować kanału powitalnego.")
+        except Exception as error:
+            print(f"❌ Błąd systemu powitań: {error}")
 
 
 # =========================
