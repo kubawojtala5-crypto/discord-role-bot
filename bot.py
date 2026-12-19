@@ -13,11 +13,14 @@ from urllib.parse import urlparse
 # USTAWIENIA
 # =========================
 
+# W FadeHost ustaw zmienną środowiskową DISCORD_TOKEN na NOWY token bota.
 TOKEN = os.getenv("DISCORD_TOKEN")
 
 AUTO_ROLE_ID = 1581455624854839436
 PPV_ROLE_ID = 1581466951396360394
 LOG_CHANNEL_ID = 1582905471277211900
+
+WELCOME_CHANNEL_NAME = "👋・powitania"
 
 INVITES_FILE = "invites.json"
 WARNS_FILE = "warns.json"
@@ -27,33 +30,17 @@ SPAM_MESSAGE_LIMIT = 7
 DUPLICATE_WINDOW_SECONDS = 20
 DUPLICATE_MESSAGE_LIMIT = 3
 
-# Po przekroczeniu progu bot usuwa ostatnie wiadomości użytkownika
-# z danego kanału (maksymalnie SPAM_CLEANUP_LIMIT).
 SPAM_CLEANUP_SECONDS = 30
 SPAM_CLEANUP_LIMIT = 100
-
-# Ochrona przed masowym oznaczaniem.
 MAX_MENTIONS = 5
 
-# Wykrywanie fali wejść. Domyślnie bot alarmuje administrację,
-# ale nie banuje automatycznie nowych osób.
 RAID_WINDOW_SECONDS = 20
 RAID_JOIN_LIMIT = 8
 
-# Znane skracacze i domeny często wykorzystywane w phishingu.
-# Zwykłe zaproszenia discord.gg nie są automatycznie karane.
 SUSPICIOUS_DOMAINS = {
     "bit.ly", "tinyurl.com", "t.co", "cutt.ly",
     "is.gd", "rb.gy", "rebrand.ly", "shorturl.at",
-    "ow.ly", "buff.ly", " lnkd.in".strip()
-}
-
-# Domeny, które nie są automatycznie uznawane za podejrzane.
-# Możesz dopisać tu zaufane domeny serwera.
-TRUSTED_DOMAINS = {
-    "discord.com", "discordapp.com", "discord.gg",
-    "youtube.com", "youtu.be", "tiktok.com",
-    "instagram.com", "facebook.com", "x.com", "twitter.com"
+    "ow.ly", "buff.ly", "lnkd.in"
 }
 
 intents = discord.Intents.default()
@@ -67,7 +54,7 @@ recent_messages = defaultdict(deque)
 join_times = defaultdict(deque)
 
 # =========================
-# POMOCNICZE PLIKI JSON
+# PLIKI JSON
 # =========================
 
 def load_json(path, default):
@@ -109,13 +96,84 @@ async def update_invites(guild):
     try:
         invites = await guild.invites()
         invite_cache[guild.id] = {
-            invite.code: invite.uses or 0
-            for invite in invites
+            invite.code: invite.uses or 0 for invite in invites
         }
     except discord.Forbidden:
         print(f"Brak uprawnień do pobrania zaproszeń: {guild.name}")
     except discord.HTTPException as error:
         print(f"Błąd zaproszeń: {error}")
+
+
+# =========================
+# KANAŁ POWITALNY
+# =========================
+
+async def get_welcome_channel(guild):
+    """Znajduje kanał powitalny lub tworzy go z odpowiednimi uprawnieniami."""
+    channel = discord.utils.get(
+        guild.text_channels,
+        name=WELCOME_CHANNEL_NAME
+    )
+
+    bot_member = guild.me
+    if bot_member is None:
+        try:
+            bot_member = await guild.fetch_member(bot.user.id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return None
+
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=False,
+            add_reactions=False,
+            create_public_threads=False,
+            create_private_threads=False,
+            send_messages_in_threads=False
+        ),
+        bot_member: discord.PermissionOverwrite(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            manage_channels=True
+        )
+    }
+
+    try:
+        if channel is None:
+            channel = await guild.create_text_channel(
+                name=WELCOME_CHANNEL_NAME,
+                overwrites=overwrites,
+                reason="Automatyczne utworzenie kanału powitalnego"
+            )
+            print(f"Utworzono kanał powitalny na serwerze {guild.name}.")
+        else:
+            # Ustawienia są odświeżane również po ponownym uruchomieniu bota.
+            await channel.set_permissions(
+                guild.default_role,
+                view_channel=True,
+                send_messages=False,
+                add_reactions=False,
+                create_public_threads=False,
+                create_private_threads=False,
+                send_messages_in_threads=False
+            )
+            await channel.set_permissions(
+                bot_member,
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True
+            )
+        return channel
+    except discord.Forbidden:
+        print(
+            f"Brak uprawnień do utworzenia/ustawienia kanału powitalnego "
+            f"na serwerze {guild.name}."
+        )
+    except discord.HTTPException as error:
+        print(f"Błąd kanału powitalnego: {error}")
+    return None
 
 
 # =========================
@@ -187,7 +245,6 @@ async def give_warn(member, reason, moderator=None):
             dm_status = "Nie udało się wysłać (DM zamknięte lub błąd)"
 
         try:
-            # discord.py 2.x: delete_message_seconds zamiast przestarzałego delete_message_days
             await member.ban(
                 reason=f"3/3 ostrzeżenia. Ostatni powód: {reason}",
                 delete_message_seconds=0
@@ -205,7 +262,10 @@ async def give_warn(member, reason, moderator=None):
         old_role = discord.utils.get(guild.roles, name=role_name)
         if old_role and old_role in member.roles:
             try:
-                await member.remove_roles(old_role, reason="Aktualizacja poziomu ostrzeżenia")
+                await member.remove_roles(
+                    old_role,
+                    reason="Aktualizacja poziomu ostrzeżenia"
+                )
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
@@ -215,7 +275,10 @@ async def give_warn(member, reason, moderator=None):
             await member.add_roles(role, reason=f"WARN {new_count}: {reason}")
             action = f"Nadano rangę WARN {new_count}"
         except discord.Forbidden:
-            action = f"Nie udało się nadać WARN {new_count} — sprawdź uprawnienia i pozycję roli bota"
+            action = (
+                f"Nie udało się nadać WARN {new_count} — "
+                "sprawdź uprawnienia i pozycję roli bota"
+            )
         except discord.HTTPException as error:
             action = f"Nie udało się nadać WARN {new_count}: {error}"
     else:
@@ -244,7 +307,8 @@ URL_PATTERN = re.compile(
         (?:https?://|www\.)[^\s<>()]+
         |
         (?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
-        (?:com|net|org|info|biz|io|gg|pl|eu|co|me|tv|xyz|top|site|online|live|shop|app|dev|pro|ru|cn|tk|ml|ga|cf|gq)
+        (?:com|net|org|info|biz|io|gg|pl|eu|co|me|tv|xyz|top|site|
+           online|live|shop|app|dev|pro|ru|cn|tk|ml|ga|cf|gq)
         (?:/[^\s<>()]*)?
     )
     """
@@ -255,8 +319,10 @@ def extract_hosts(content):
     hosts = []
     for match in URL_PATTERN.findall(content or ""):
         raw = match.rstrip(".,!?;:]}")
-        if not raw.startswith(("http://", "https://")):
+
+        if not raw.lower().startswith(("http://", "https://")):
             raw = "https://" + raw
+
         try:
             host = (urlparse(raw).hostname or "").lower().strip(".")
             if host:
@@ -295,6 +361,7 @@ async def delete_user_burst(channel, user_id):
                 continue
             if old_message.created_at.timestamp() < cutoff:
                 continue
+
             try:
                 await old_message.delete()
                 deleted += 1
@@ -314,13 +381,14 @@ async def delete_trigger_message(message):
 
 
 # =========================
-# OCHRONA PRZED RAIDEM
+# OCHRONA PRZED RAidem
 # =========================
 
 async def send_raid_alert(guild, join_count):
     channel = guild.get_channel(LOG_CHANNEL_ID)
     if channel is None:
         return
+
     embed = discord.Embed(
         title="🚨 FAME — PODEJRZANA FALA WEJŚĆ",
         description=(
@@ -352,12 +420,19 @@ class TicketView(discord.ui.View):
         style=discord.ButtonStyle.green,
         custom_id="fame_ticket_open"
     )
-    async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def open_ticket(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
         guild = interaction.guild
         user = interaction.user
 
         if guild is None:
-            await interaction.response.send_message("Ta funkcja działa tylko na serwerze.", ephemeral=True)
+            await interaction.response.send_message(
+                "Ta funkcja działa tylko na serwerze.",
+                ephemeral=True
+            )
             return
 
         existing = discord.utils.get(guild.text_channels, name=f"ticket-{user.id}")
@@ -371,11 +446,15 @@ class TicketView(discord.ui.View):
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             user: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, read_message_history=True
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True
             ),
             guild.me: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True,
-                read_message_history=True, manage_channels=True
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True
             )
         }
 
@@ -418,7 +497,11 @@ class CloseTicketView(discord.ui.View):
         style=discord.ButtonStyle.red,
         custom_id="fame_ticket_close"
     )
-    async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def close_ticket(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button
+    ):
         channel = interaction.channel
         topic = channel.topic or ""
 
@@ -432,7 +515,10 @@ class CloseTicketView(discord.ui.View):
         try:
             owner_id = int(topic.split(":")[1])
         except (ValueError, IndexError):
-            await interaction.response.send_message("❌ Nieprawidłowy ticket.", ephemeral=True)
+            await interaction.response.send_message(
+                "❌ Nieprawidłowy ticket.",
+                ephemeral=True
+            )
             return
 
         if (
@@ -445,7 +531,9 @@ class CloseTicketView(discord.ui.View):
             )
             return
 
-        await interaction.response.send_message("🔒 Ticket zostanie zamknięty za 3 sekundy.")
+        await interaction.response.send_message(
+            "🔒 Ticket zostanie zamknięty za 3 sekundy."
+        )
         await asyncio.sleep(3)
         try:
             await channel.delete()
@@ -469,26 +557,42 @@ bot = FameBot(command_prefix="$", intents=intents)
 @bot.event
 async def on_ready():
     print(f"Zalogowano jako {bot.user}")
+
     for guild in bot.guilds:
         await update_invites(guild)
+        await get_welcome_channel(guild)
 
 
 # =========================
-# WEJŚCIA NA SERWER / AUTO RANGA / RAID
+# WEJŚCIA NA SERWER / POWITANIA / AUTO RANGA / RAID
 # =========================
 
 @bot.event
 async def on_member_join(member):
+    # Automatyczna ranga.
     role = member.guild.get_role(AUTO_ROLE_ID)
     if role:
         try:
-            await member.add_roles(role, reason="Automatyczna ranga po wejściu")
+            await member.add_roles(
+                role,
+                reason="Automatyczna ranga po wejściu"
+            )
         except discord.Forbidden:
             print("Bot nie może nadać automatycznej rangi.")
         except discord.HTTPException as error:
             print(f"Błąd nadawania auto-rangi: {error}")
 
-    # Wykrywanie szybkiej fali wejść.
+    # Powitanie. Kanał zostanie utworzony, jeśli jeszcze go nie ma.
+    welcome_channel = await get_welcome_channel(member.guild)
+    if welcome_channel:
+        try:
+            await welcome_channel.send(
+                f"👋 {member.mention} dołączył na serwer!"
+            )
+        except (discord.Forbidden, discord.HTTPException) as error:
+            print(f"Błąd wysyłania powitania: {error}")
+
+    # Wykrywanie szybkiej fali wejść — alarm dla administracji.
     now = time.monotonic()
     joins = join_times[member.guild.id]
     joins.append(now)
@@ -568,7 +672,11 @@ async def fame_auto_moderation(message):
 
     # Masowe oznaczanie.
     mention_count = len(message.mentions) + len(message.role_mentions)
-    if "@everyone" in content or "@here" in content or mention_count >= MAX_MENTIONS:
+    if (
+        "@everyone" in content
+        or "@here" in content
+        or mention_count >= MAX_MENTIONS
+    ):
         await delete_trigger_message(message)
         await give_warn(member, "Masowe oznaczanie użytkowników / ról")
         return
@@ -591,7 +699,10 @@ async def fame_auto_moderation(message):
         if normalized and previous_content == normalized
     )
 
-    if len(times) >= SPAM_MESSAGE_LIMIT or duplicate_count >= DUPLICATE_MESSAGE_LIMIT:
+    if (
+        len(times) >= SPAM_MESSAGE_LIMIT
+        or duplicate_count >= DUPLICATE_MESSAGE_LIMIT
+    ):
         deleted = await delete_user_burst(message.channel, member.id)
         times.clear()
         duplicates.clear()
@@ -675,17 +786,22 @@ async def giveway(ctx, czas: str, *, nagroda: str):
         giveaway_message = await ctx.channel.fetch_message(giveaway_message.id)
         reaction = discord.utils.get(giveaway_message.reactions, emoji="🎉")
         uczestnicy = []
+
         if reaction:
             async for user in reaction.users():
                 if not user.bot:
                     uczestnicy.append(user)
 
         if not uczestnicy:
-            await ctx.send(f"❌ Giveaway **{nagroda}** zakończony. Brak uczestników.")
+            await ctx.send(
+                f"❌ Giveaway **{nagroda}** zakończony. Brak uczestników."
+            )
             return
 
         zwyciezca = random.choice(uczestnicy)
-        await ctx.send(f"🎉 Gratulacje {zwyciezca.mention}! Wygrałeś **{nagroda}**!")
+        await ctx.send(
+            f"🎉 Gratulacje {zwyciezca.mention}! Wygrałeś **{nagroda}**!"
+        )
     except discord.HTTPException as error:
         print(f"Błąd giveaway: {error}")
 
@@ -735,9 +851,17 @@ async def potwierdz(ctx, member: discord.Member):
                 color=discord.Color.green()
             )
             embed.add_field(name="👤 Klient", value=member.mention, inline=False)
-            embed.add_field(name="🛡️ Administrator", value=ctx.author.mention, inline=False)
+            embed.add_field(
+                name="🛡️ Administrator",
+                value=ctx.author.mention,
+                inline=False
+            )
             embed.add_field(name="🎫 Nadana ranga", value="FAME", inline=False)
-            embed.add_field(name="📌 Status", value="Płatność potwierdzona", inline=False)
+            embed.add_field(
+                name="📌 Status",
+                value="Płatność potwierdzona",
+                inline=False
+            )
             embed.set_footer(text="FAME — System płatności")
             await log_channel.send(embed=embed)
 
@@ -778,11 +902,16 @@ async def unwarn(ctx, member: discord.Member):
         role = discord.utils.get(ctx.guild.roles, name=role_name)
         if role and role in member.roles:
             try:
-                await member.remove_roles(role, reason=f"Ostrzeżenia zdjęte przez {ctx.author}")
+                await member.remove_roles(
+                    role,
+                    reason=f"Ostrzeżenia zdjęte przez {ctx.author}"
+                )
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-    await ctx.send(f"✅ Wyzerowano ostrzeżenia użytkownika {member.mention}.")
+    await ctx.send(
+        f"✅ Wyzerowano ostrzeżenia użytkownika {member.mention}."
+    )
 
 
 # =========================
